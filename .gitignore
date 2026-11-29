@@ -1,0 +1,10 @@
+# Local environment files may contain secrets.
+.env
+.env.*
+!.env.example
+
+# Build and test output.
+bin/
+.gocache/
+coverage.out
+*.test
