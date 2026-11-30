@@ -2,29 +2,90 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 )
 
-func Handler() http.Handler {
+func Handler(service *Service) http.Handler {
 	r := chi.NewRouter()
-	r.Get("/example", exampleUser)
-
+	r.Post("/register", register(service))
+	r.Post("/login", login(service))
 	return r
 }
 
-func exampleUser(w http.ResponseWriter, _ *http.Request) {
-	user := User{
-		ID:        1,
-		Username:  "example_user",
-		Email:     "user@example.com",
-		CreatedAt: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
-		UpdatedAt: time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC),
-	}
+func login(service *Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var request UserLoginRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
 
+		if err := decoder.Decode(&request); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			writeError(w, http.StatusBadRequest, "request body must contain one JSON object")
+			return
+		}
+
+		response, err := service.Login(r.Context(), request)
+		if err != nil {
+			if errors.Is(err, ErrInvalidCredentials) {
+				writeError(w, http.StatusUnauthorized, "invalid username, email, or password")
+				return
+			}
+
+			writeError(w, http.StatusInternalServerError, "could not log in")
+			return
+		}
+
+		writeJSON(w, http.StatusOK, response)
+	}
+}
+
+func register(service *Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var request UserRegisterRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+
+		if err := decoder.Decode(&request); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			writeError(w, http.StatusBadRequest, "request body must contain one JSON object")
+			return
+		}
+
+		user, err := service.Register(r.Context(), request)
+		if err != nil {
+			switch {
+			case errors.Is(err, ErrInvalidRegistration):
+				writeError(w, http.StatusUnprocessableEntity, err.Error())
+				return
+			case errors.Is(err, ErrUserExists):
+				writeError(w, http.StatusConflict, "username or email already exists")
+				return
+			}
+
+			writeError(w, http.StatusInternalServerError, "could not register user")
+			return
+		}
+
+		writeJSON(w, http.StatusCreated, user)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(user)
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
 }

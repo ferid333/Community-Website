@@ -21,7 +21,7 @@ func New(cfg config.Config, database *pgxpool.Pool) *App {
 	return &App{
 		server: &http.Server{
 			Addr:              cfg.ServerAddress,
-			Handler:           router.New(),
+			Handler:           router.New(cfg, database),
 			ReadHeaderTimeout: 5 * time.Second,
 		},
 		database:        database,
