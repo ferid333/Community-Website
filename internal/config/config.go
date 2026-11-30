@@ -115,6 +115,12 @@ func Load() (Config, error) {
 	if cfg.DBMinConns > cfg.DBMaxConns {
 		return Config{}, errors.New("DB_MIN_CONNS cannot exceed DB_MAX_CONNS")
 	}
+	if cfg.AccessTokenSecret == "" {
+		return Config{}, errors.New("ACCESS_TOKEN_SECRET is required")
+	}
+	if cfg.RefreshTokenSecret == "" {
+		return Config{}, errors.New("REFRESH_TOKEN_SECRET is required")
+	}
 
 	return cfg, nil
 }
