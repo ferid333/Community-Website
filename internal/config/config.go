@@ -9,24 +9,38 @@ import (
 )
 
 type Config struct {
-	AppEnv                 string
-	ServerAddress          string
-	ContextTimeout         int
-	DBHost                 string
-	DBPort                 string
-	DBUser                 string
-	DBPass                 string
-	DBName                 string
-	DBSSLMode              string
-	DBMaxConns             int
-	DBMinConns             int
-	DBMaxConnLifetime      time.Duration
-	DBMaxConnIdleTime      time.Duration
-	DBHealthCheckPeriod    time.Duration
-	AccessTokenExpiryHour  int
-	RefreshTokenExpiryHour int
-	AccessTokenSecret      string
-	RefreshTokenSecret     string
+	AppEnv                  string
+	ServerAddress           string
+	ContextTimeout          int
+	DBHost                  string
+	DBPort                  string
+	DBUser                  string
+	DBPass                  string
+	DBName                  string
+	DBSSLMode               string
+	DBMaxConns              int
+	DBMinConns              int
+	DBMaxConnLifetime       time.Duration
+	DBMaxConnIdleTime       time.Duration
+	DBHealthCheckPeriod     time.Duration
+	AccessTokenExpiryHour   int
+	RefreshTokenExpiryHour  int
+	AccessTokenSecret       string
+	RefreshTokenSecret      string
+	RabbitUser              string
+	RabbitPass              string
+	RabbitHost              string
+	RabbitPort              string
+	RabbitVHost             string
+	RabbitScheme            string
+	RabbitExchange          string
+	RabbitNotificationQueue string
+	RabbitReconnectInterval time.Duration
+	OutboxPollInterval      time.Duration
+	EmailVerificationExpiry time.Duration
+	EmailVerificationSecret string
+	ResendAPIKey            string
+	ResendFrom              string
 }
 
 func Load() (Config, error) {
@@ -70,25 +84,54 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	rabbitReconnectInterval, err := duration("RABBIT_RECONNECT_INTERVAL", 5*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+
+	outboxPollInterval, err := duration("OUTBOX_POLL_INTERVAL", time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+
+	emailVerificationExpiry, err := duration("EMAIL_VERIFICATION_EXPIRY", 15*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
-		AppEnv:                 value("APP_ENV", "development"),
-		ServerAddress:          value("SERVER_ADDRESS", ":8080"),
-		ContextTimeout:         contextTimeout,
-		DBHost:                 value("DB_HOST", "localhost"),
-		DBPort:                 value("DB_PORT", "5432"),
-		DBUser:                 os.Getenv("DB_USER"),
-		DBPass:                 os.Getenv("DB_PASS"),
-		DBName:                 os.Getenv("DB_NAME"),
-		DBSSLMode:              value("DB_SSL_MODE", "disable"),
-		DBMaxConns:             dbMaxConns,
-		DBMinConns:             dbMinConns,
-		DBMaxConnLifetime:      dbMaxConnLifetime,
-		DBMaxConnIdleTime:      dbMaxConnIdleTime,
-		DBHealthCheckPeriod:    dbHealthCheckPeriod,
-		AccessTokenExpiryHour:  accessExpiry,
-		RefreshTokenExpiryHour: refreshExpiry,
-		AccessTokenSecret:      os.Getenv("ACCESS_TOKEN_SECRET"),
-		RefreshTokenSecret:     os.Getenv("REFRESH_TOKEN_SECRET"),
+		AppEnv:                  value("APP_ENV", "development"),
+		ServerAddress:           value("SERVER_ADDRESS", ":8080"),
+		ContextTimeout:          contextTimeout,
+		DBHost:                  value("DB_HOST", "localhost"),
+		DBPort:                  value("DB_PORT", "5432"),
+		DBUser:                  os.Getenv("DB_USER"),
+		DBPass:                  os.Getenv("DB_PASS"),
+		DBName:                  os.Getenv("DB_NAME"),
+		DBSSLMode:               value("DB_SSL_MODE", "disable"),
+		DBMaxConns:              dbMaxConns,
+		DBMinConns:              dbMinConns,
+		DBMaxConnLifetime:       dbMaxConnLifetime,
+		DBMaxConnIdleTime:       dbMaxConnIdleTime,
+		DBHealthCheckPeriod:     dbHealthCheckPeriod,
+		AccessTokenExpiryHour:   accessExpiry,
+		RefreshTokenExpiryHour:  refreshExpiry,
+		AccessTokenSecret:       os.Getenv("ACCESS_TOKEN_SECRET"),
+		RefreshTokenSecret:      os.Getenv("REFRESH_TOKEN_SECRET"),
+		RabbitScheme:            value("RABBIT_SCHEME", "amqp"),
+		RabbitUser:              os.Getenv("RABBIT_USER"),
+		RabbitPass:              os.Getenv("RABBIT_PASS"),
+		RabbitHost:              value("RABBIT_HOST", "localhost"),
+		RabbitPort:              value("RABBIT_PORT", "5672"),
+		RabbitVHost:             value("RABBIT_VHOST", ""),
+		RabbitExchange:          value("RABBIT_EXCHANGE", "community.events"),
+		RabbitNotificationQueue: value("RABBIT_NOTIFICATION_QUEUE", "community.notification.email"),
+		RabbitReconnectInterval: rabbitReconnectInterval,
+		OutboxPollInterval:      outboxPollInterval,
+		EmailVerificationExpiry: emailVerificationExpiry,
+		EmailVerificationSecret: os.Getenv("EMAIL_VERIFICATION_SECRET"),
+		ResendAPIKey:            os.Getenv("RESEND_API_KEY"),
+		ResendFrom:              os.Getenv("RESEND_FROM"),
 	}
 
 	if cfg.ContextTimeout <= 0 {
@@ -118,8 +161,41 @@ func Load() (Config, error) {
 	if cfg.AccessTokenSecret == "" {
 		return Config{}, errors.New("ACCESS_TOKEN_SECRET is required")
 	}
+	if len(cfg.AccessTokenSecret) < 32 {
+		return Config{}, errors.New("ACCESS_TOKEN_SECRET must contain at least 32 characters")
+	}
 	if cfg.RefreshTokenSecret == "" {
 		return Config{}, errors.New("REFRESH_TOKEN_SECRET is required")
+	}
+	if len(cfg.RefreshTokenSecret) < 32 {
+		return Config{}, errors.New("REFRESH_TOKEN_SECRET must contain at least 32 characters")
+	}
+	if cfg.RabbitUser == "" {
+		return Config{}, errors.New("RABBIT_USER is required")
+	}
+	if cfg.RabbitPass == "" {
+		return Config{}, errors.New("RABBIT_PASS is required")
+	}
+	if cfg.EmailVerificationSecret == "" {
+		return Config{}, errors.New("EMAIL_VERIFICATION_SECRET is required")
+	}
+	if len(cfg.EmailVerificationSecret) < 32 {
+		return Config{}, errors.New("EMAIL_VERIFICATION_SECRET must contain at least 32 characters")
+	}
+	if cfg.ResendAPIKey == "" {
+		return Config{}, errors.New("RESEND_API_KEY is required")
+	}
+	if cfg.ResendFrom == "" {
+		return Config{}, errors.New("RESEND_FROM is required")
+	}
+	if cfg.RabbitScheme != "amqp" && cfg.RabbitScheme != "amqps" {
+		return Config{}, errors.New("RABBIT_SCHEME must be amqp or amqps")
+	}
+	if cfg.RabbitExchange == "" {
+		return Config{}, errors.New("RABBIT_EXCHANGE is required")
+	}
+	if cfg.RabbitNotificationQueue == "" {
+		return Config{}, errors.New("RABBIT_NOTIFICATION_QUEUE is required")
 	}
 
 	return cfg, nil

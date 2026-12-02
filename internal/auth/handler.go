@@ -13,6 +13,7 @@ func Handler(service *Service) http.Handler {
 	r := chi.NewRouter()
 	r.Post("/register", register(service))
 	r.Post("/login", login(service))
+	r.Post("/confirm-email", confirmEmail(service))
 	return r
 }
 
@@ -33,8 +34,12 @@ func login(service *Service) http.HandlerFunc {
 
 		response, err := service.Login(r.Context(), request)
 		if err != nil {
-			if errors.Is(err, ErrInvalidCredentials) {
+			switch {
+			case errors.Is(err, ErrInvalidCredentials):
 				writeError(w, http.StatusUnauthorized, "invalid username, email, or password")
+				return
+			case errors.Is(err, ErrEmailNotVerified):
+				writeError(w, http.StatusForbidden, "email is not verified")
 				return
 			}
 
@@ -43,6 +48,34 @@ func login(service *Service) http.HandlerFunc {
 		}
 
 		writeJSON(w, http.StatusOK, response)
+	}
+}
+
+func confirmEmail(service *Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var request ConfirmEmailRequest
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+
+		if err := decoder.Decode(&request); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+		if err := decoder.Decode(&struct{}{}); err != io.EOF {
+			writeError(w, http.StatusBadRequest, "request body must contain one JSON object")
+			return
+		}
+
+		if err := service.ConfirmEmail(r.Context(), request); err != nil {
+			if errors.Is(err, ErrInvalidVerification) {
+				writeError(w, http.StatusUnprocessableEntity, "invalid or expired verification code")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "could not confirm email")
+			return
+		}
+
+		writeJSON(w, http.StatusOK, map[string]string{"message": "email confirmed"})
 	}
 }
 
