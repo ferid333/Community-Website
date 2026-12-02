@@ -18,6 +18,9 @@ func New(cfg config.Config, db *pgxpool.Pool) http.Handler {
 		RefreshSecret: cfg.RefreshTokenSecret,
 		AccessExpiry:  time.Duration(cfg.AccessTokenExpiryHour) * time.Hour,
 		RefreshExpiry: time.Duration(cfg.RefreshTokenExpiryHour) * time.Hour,
+	}, auth.VerificationConfig{
+		Secret: cfg.EmailVerificationSecret,
+		Expiry: cfg.EmailVerificationExpiry,
 	})
 
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
