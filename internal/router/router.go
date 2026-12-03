@@ -13,14 +13,16 @@ import (
 func New(cfg config.Config, db *pgxpool.Pool) http.Handler {
 	r := chi.NewRouter()
 	repository := auth.NewRepository(db)
-	service := auth.NewService(repository, auth.TokenConfig{
+	tokenService := auth.NewTokenService(auth.TokenConfig{
 		AccessSecret:  cfg.AccessTokenSecret,
 		RefreshSecret: cfg.RefreshTokenSecret,
 		AccessExpiry:  time.Duration(cfg.AccessTokenExpiryHour) * time.Hour,
 		RefreshExpiry: time.Duration(cfg.RefreshTokenExpiryHour) * time.Hour,
-	}, auth.VerificationConfig{
-		Secret: cfg.EmailVerificationSecret,
-		Expiry: cfg.EmailVerificationExpiry,
+	})
+	service := auth.NewService(repository, tokenService, auth.VerificationConfig{
+		Secret:                  cfg.EmailVerificationSecret,
+		Expiry:                  cfg.EmailVerificationExpiry,
+		RegistrationTokenExpiry: cfg.RegistrationTokenExpiry,
 	})
 
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {

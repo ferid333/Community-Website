@@ -40,6 +40,7 @@ func EnsureNotificationTopology(conn *rabbitmq.Conn, cfg config.Config) error {
 		rabbitmq.WithConsumerOptionsExchangeDeclare,
 		rabbitmq.WithConsumerOptionsExchangeDurable,
 		rabbitmq.WithConsumerOptionsRoutingKey(notification.EmailVerificationRoutingKey),
+		rabbitmq.WithConsumerOptionsRoutingKey(notification.PasswordResetRoutingKey),
 	)
 	if err != nil {
 		return fmt.Errorf("declare RabbitMQ notification topology: %w", err)
