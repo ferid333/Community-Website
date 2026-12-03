@@ -38,6 +38,7 @@ type Config struct {
 	RabbitReconnectInterval time.Duration
 	OutboxPollInterval      time.Duration
 	EmailVerificationExpiry time.Duration
+	RegistrationTokenExpiry time.Duration
 	EmailVerificationSecret string
 	ResendAPIKey            string
 	ResendFrom              string
@@ -99,6 +100,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	registrationTokenExpiry, err := duration("REGISTRATION_TOKEN_EXPIRY", 10*time.Minute)
+	if err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		AppEnv:                  value("APP_ENV", "development"),
 		ServerAddress:           value("SERVER_ADDRESS", ":8080"),
@@ -129,6 +135,7 @@ func Load() (Config, error) {
 		RabbitReconnectInterval: rabbitReconnectInterval,
 		OutboxPollInterval:      outboxPollInterval,
 		EmailVerificationExpiry: emailVerificationExpiry,
+		RegistrationTokenExpiry: registrationTokenExpiry,
 		EmailVerificationSecret: os.Getenv("EMAIL_VERIFICATION_SECRET"),
 		ResendAPIKey:            os.Getenv("RESEND_API_KEY"),
 		ResendFrom:              os.Getenv("RESEND_FROM"),

@@ -15,11 +15,25 @@ type User struct {
 }
 
 type UserRegisterRequest struct {
-	Username  string `json:"username"`
-	Email     string `json:"email"`
-	Password  string `json:"password"`
-	Birthdate string `json:"birthdate"`
-	FullName  string `json:"full_name"`
+	RegistrationToken string `json:"registration_token"`
+	Username          string `json:"username"`
+	Password          string `json:"password"`
+	Birthdate         string `json:"birthdate"`
+	FullName          string `json:"full_name"`
+}
+
+type RegistrationEmailRequest struct {
+	Email string `json:"email"`
+}
+
+type VerifyRegistrationRequest struct {
+	Email string `json:"email"`
+	Code  string `json:"code"`
+}
+
+type VerifyRegistrationResponse struct {
+	RegistrationToken string `json:"registration_token"`
+	ExpiresInSeconds  int64  `json:"expires_in_seconds"`
 }
 
 type UserLoginRequest struct {
@@ -33,7 +47,21 @@ type LoginResponse struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
-type ConfirmEmailRequest struct {
+type TokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+}
+
+type RefreshTokenRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
+type ForgotPasswordRequest struct {
 	Email string `json:"email"`
-	Code  string `json:"code"`
+}
+
+type ResetPasswordRequest struct {
+	Email       string `json:"email"`
+	Code        string `json:"code"`
+	NewPassword string `json:"new_password"`
 }

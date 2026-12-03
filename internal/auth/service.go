@@ -10,73 +10,129 @@ import (
 	"fmt"
 	"math/big"
 	"net/mail"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ferid333/Community-Website/internal/notification"
-	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
 var (
-	ErrInvalidRegistration = errors.New("invalid registration")
-	ErrUserExists          = errors.New("username or email already exists")
-	ErrInvalidCredentials  = errors.New("invalid username, email, or password")
-	ErrEmailNotVerified    = errors.New("email is not verified")
-	ErrInvalidVerification = errors.New("invalid or expired verification code")
+	ErrInvalidRegistration      = errors.New("invalid registration")
+	ErrUserExists               = errors.New("username or email already exists")
+	ErrInvalidCredentials       = errors.New("invalid username, email, or password")
+	ErrInvalidVerification      = errors.New("invalid or expired verification code")
+	ErrInvalidRegistrationToken = errors.New("invalid or expired registration token")
+	ErrVerificationRateLimited  = errors.New("verification email requested too frequently")
+	ErrInvalidRefreshToken      = errors.New("invalid or expired refresh token")
+	ErrInvalidPasswordReset     = errors.New("invalid or expired password reset code")
+	ErrInvalidAccessToken       = errors.New("invalid or expired access token")
 )
 
-type RegistrationError struct {
-	Message string
-}
+type RegistrationError struct{ Message string }
 
-func (e RegistrationError) Error() string {
-	return e.Message
-}
-
-func (e RegistrationError) Unwrap() error {
-	return ErrInvalidRegistration
-}
+func (e RegistrationError) Error() string { return e.Message }
+func (e RegistrationError) Unwrap() error { return ErrInvalidRegistration }
 
 type userRepository interface {
-	CreatePendingVerification(ctx context.Context, user User, codeHash []byte, expiresAt time.Time, event notification.EmailVerificationRequested) (User, error)
-	FindByIdentifier(ctx context.Context, identifier string) (User, error)
-	ConfirmEmail(ctx context.Context, email string, codeHash []byte) error
+	StartRegistration(context.Context, string, []byte, time.Time, notification.EmailVerificationRequested) error
+	ResendVerification(context.Context, string, []byte, time.Time, notification.EmailVerificationRequested) error
+	VerifyRegistration(context.Context, string, []byte, []byte, time.Time) error
+	CompleteRegistration(context.Context, []byte, User) (User, error)
+	FindByIdentifier(context.Context, string) (User, error)
+	StoreRefreshToken(context.Context, int64, []byte, time.Time) error
+	RotateRefreshToken(context.Context, int64, []byte, []byte, time.Time) error
+	StartPasswordReset(context.Context, string, []byte, time.Time, notification.PasswordResetRequested) error
+	ResetPassword(context.Context, string, []byte, string) error
 }
 
 type Service struct {
-	repository         userRepository
-	accessTokenSecret  []byte
-	refreshTokenSecret []byte
-	accessTokenExpiry  time.Duration
-	refreshTokenExpiry time.Duration
-	verificationSecret []byte
-	verificationExpiry time.Duration
-}
-
-type TokenConfig struct {
-	AccessSecret  string
-	RefreshSecret string
-	AccessExpiry  time.Duration
-	RefreshExpiry time.Duration
+	repository              userRepository
+	tokens                  *TokenService
+	verificationSecret      []byte
+	verificationExpiry      time.Duration
+	registrationTokenExpiry time.Duration
 }
 
 type VerificationConfig struct {
-	Secret string
-	Expiry time.Duration
+	Secret                  string
+	Expiry                  time.Duration
+	RegistrationTokenExpiry time.Duration
 }
 
-func NewService(repository userRepository, tokens TokenConfig, verification VerificationConfig) *Service {
+func NewService(repository userRepository, tokens *TokenService, verification VerificationConfig) *Service {
 	return &Service{
-		repository:         repository,
-		accessTokenSecret:  []byte(tokens.AccessSecret),
-		refreshTokenSecret: []byte(tokens.RefreshSecret),
-		accessTokenExpiry:  tokens.AccessExpiry,
-		refreshTokenExpiry: tokens.RefreshExpiry,
-		verificationSecret: []byte(verification.Secret),
-		verificationExpiry: verification.Expiry,
+		repository: repository, tokens: tokens, verificationSecret: []byte(verification.Secret),
+		verificationExpiry: verification.Expiry, registrationTokenExpiry: verification.RegistrationTokenExpiry,
 	}
+}
+
+func (s *Service) StartRegistration(ctx context.Context, request RegistrationEmailRequest) error {
+	email, err := validateEmail(request.Email)
+	if err != nil {
+		return err
+	}
+	codeHash, expiresAt, event, err := s.newVerification(email)
+	if err != nil {
+		return err
+	}
+	return s.repository.StartRegistration(ctx, email, codeHash, expiresAt, event)
+}
+
+func (s *Service) ResendVerification(ctx context.Context, request RegistrationEmailRequest) error {
+	email, err := validateEmail(request.Email)
+	if err != nil {
+		return nil
+	}
+	codeHash, expiresAt, event, err := s.newVerification(email)
+	if err != nil {
+		return err
+	}
+	err = s.repository.ResendVerification(ctx, email, codeHash, expiresAt, event)
+	if errors.Is(err, ErrUserExists) || errors.Is(err, ErrVerificationRateLimited) {
+		return nil
+	}
+	return err
+}
+
+func (s *Service) VerifyRegistration(ctx context.Context, request VerifyRegistrationRequest) (VerifyRegistrationResponse, error) {
+	email := strings.ToLower(strings.TrimSpace(request.Email))
+	code := strings.TrimSpace(request.Code)
+	if email == "" || len(code) != 6 {
+		return VerifyRegistrationResponse{}, ErrInvalidVerification
+	}
+
+	token, err := randomHex(32)
+	if err != nil {
+		return VerifyRegistrationResponse{}, err
+	}
+	expiresAt := time.Now().UTC().Add(s.registrationTokenExpiry)
+	err = s.repository.VerifyRegistration(ctx, email, s.hash("verification", email+":"+code), s.hash("registration-token", token), expiresAt)
+	if err != nil {
+		return VerifyRegistrationResponse{}, err
+	}
+	return VerifyRegistrationResponse{RegistrationToken: token, ExpiresInSeconds: int64(s.registrationTokenExpiry.Seconds())}, nil
+}
+
+func (s *Service) Register(ctx context.Context, request UserRegisterRequest) (User, error) {
+	request.RegistrationToken = strings.TrimSpace(request.RegistrationToken)
+	request.Username = strings.TrimSpace(request.Username)
+	request.FullName = strings.TrimSpace(request.FullName)
+	if request.RegistrationToken == "" {
+		return User{}, ErrInvalidRegistrationToken
+	}
+
+	birthdate, err := validateRegistration(request)
+	if err != nil {
+		return User{}, err
+	}
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(request.Password), bcrypt.DefaultCost)
+	if err != nil {
+		return User{}, err
+	}
+	return s.repository.CompleteRegistration(ctx, s.hash("registration-token", request.RegistrationToken), User{
+		Username: request.Username, PasswordHash: string(passwordHash), FullName: request.FullName, Birthdate: birthdate,
+	})
 }
 
 func (s *Service) Login(ctx context.Context, request UserLoginRequest) (LoginResponse, error) {
@@ -84,111 +140,95 @@ func (s *Service) Login(ctx context.Context, request UserLoginRequest) (LoginRes
 	if identifier == "" || request.Password == "" {
 		return LoginResponse{}, ErrInvalidCredentials
 	}
-
 	user, err := s.repository.FindByIdentifier(ctx, identifier)
 	if err != nil {
 		return LoginResponse{}, err
 	}
-
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(request.Password)); err != nil {
 		return LoginResponse{}, ErrInvalidCredentials
 	}
-	if user.EmailVerifiedAt == nil {
-		return LoginResponse{}, ErrEmailNotVerified
-	}
-
-	accessToken, err := createToken(user.ID, "access", s.accessTokenExpiry, s.accessTokenSecret)
+	tokens, refreshHash, refreshExpiresAt, err := s.tokens.IssuePair(user.ID)
 	if err != nil {
 		return LoginResponse{}, err
 	}
-
-	refreshToken, err := createToken(user.ID, "refresh", s.refreshTokenExpiry, s.refreshTokenSecret)
-	if err != nil {
+	if err := s.repository.StoreRefreshToken(ctx, user.ID, refreshHash, refreshExpiresAt); err != nil {
 		return LoginResponse{}, err
 	}
-
-	return LoginResponse{
-		User:         user,
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-	}, nil
+	return LoginResponse{User: user, AccessToken: tokens.AccessToken, RefreshToken: tokens.RefreshToken}, nil
 }
 
-func createToken(userID int64, tokenType string, expiry time.Duration, secret []byte) (string, error) {
-	now := time.Now().UTC()
-	claims := jwt.MapClaims{
-		"sub":        strconv.FormatInt(userID, 10),
-		"token_type": tokenType,
-		"iat":        now.Unix(),
-		"exp":        now.Add(expiry).Unix(),
+func (s *Service) Refresh(ctx context.Context, request RefreshTokenRequest) (TokenResponse, error) {
+	raw := strings.TrimSpace(request.RefreshToken)
+	userID, err := s.tokens.ParseRefresh(raw)
+	if err != nil {
+		return TokenResponse{}, ErrInvalidRefreshToken
 	}
 
-	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(secret)
+	tokens, newHash, newExpiresAt, err := s.tokens.IssuePair(userID)
+	if err != nil {
+		return TokenResponse{}, err
+	}
+	if err := s.repository.RotateRefreshToken(ctx, userID, s.tokens.HashRefresh(raw), newHash, newExpiresAt); err != nil {
+		if errors.Is(err, ErrInvalidRefreshToken) {
+			return TokenResponse{}, ErrInvalidRefreshToken
+		}
+		return TokenResponse{}, err
+	}
+	return tokens, nil
 }
 
-func (s *Service) Register(ctx context.Context, request UserRegisterRequest) (User, error) {
-	request.Username = strings.TrimSpace(request.Username)
-	request.Email = strings.ToLower(strings.TrimSpace(request.Email))
-	request.FullName = strings.TrimSpace(request.FullName)
-
-	birthdate, err := validateRegistration(request)
+func (s *Service) ForgotPassword(ctx context.Context, request ForgotPasswordRequest) error {
+	email, err := validateEmail(request.Email)
 	if err != nil {
-		return User{}, err
+		return nil
 	}
-
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(request.Password), bcrypt.DefaultCost)
-	if err != nil {
-		return User{}, err
-	}
-
 	code, err := verificationCode()
 	if err != nil {
-		return User{}, err
+		return err
 	}
-	expiresAt := time.Now().UTC().Add(s.verificationExpiry)
 	eventID, err := randomHex(16)
 	if err != nil {
-		return User{}, err
+		return err
 	}
-
-	user := User{
-		Username:     request.Username,
-		Email:        request.Email,
-		PasswordHash: string(passwordHash),
-		FullName:     request.FullName,
-		Birthdate:    birthdate,
+	expiresAt := time.Now().UTC().Add(s.verificationExpiry)
+	event := notification.PasswordResetRequested{EventID: eventID, Email: email, Code: code, ExpiresAt: expiresAt}
+	err = s.repository.StartPasswordReset(ctx, email, s.hash("password-reset", email+":"+code), expiresAt, event)
+	if errors.Is(err, ErrVerificationRateLimited) {
+		return nil
 	}
-
-	event := notification.EmailVerificationRequested{
-		EventID:   eventID,
-		Email:     user.Email,
-		FullName:  user.FullName,
-		Code:      code,
-		ExpiresAt: expiresAt,
-	}
-
-	return s.repository.CreatePendingVerification(
-		ctx,
-		user,
-		s.hashVerificationCode(user.Email, code),
-		expiresAt,
-		event,
-	)
+	return err
 }
 
-func (s *Service) ConfirmEmail(ctx context.Context, request ConfirmEmailRequest) error {
+func (s *Service) ResetPassword(ctx context.Context, request ResetPasswordRequest) error {
 	email := strings.ToLower(strings.TrimSpace(request.Email))
 	code := strings.TrimSpace(request.Code)
-	if email == "" || len(code) != 6 {
-		return ErrInvalidVerification
+	if email == "" || len(code) != 6 || len(request.NewPassword) < 8 || len(request.NewPassword) > 72 {
+		return ErrInvalidPasswordReset
 	}
-
-	return s.repository.ConfirmEmail(ctx, email, s.hashVerificationCode(email, code))
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(request.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	return s.repository.ResetPassword(ctx, email, s.hash("password-reset", email+":"+code), string(passwordHash))
 }
 
-func (s *Service) hashVerificationCode(email, code string) []byte {
+func (s *Service) newVerification(email string) ([]byte, time.Time, notification.EmailVerificationRequested, error) {
+	code, err := verificationCode()
+	if err != nil {
+		return nil, time.Time{}, notification.EmailVerificationRequested{}, err
+	}
+	eventID, err := randomHex(16)
+	if err != nil {
+		return nil, time.Time{}, notification.EmailVerificationRequested{}, err
+	}
+	expiresAt := time.Now().UTC().Add(s.verificationExpiry)
+	event := notification.EmailVerificationRequested{EventID: eventID, Email: email, Code: code, ExpiresAt: expiresAt}
+	return s.hash("verification", email+":"+code), expiresAt, event, nil
+}
+
+func (s *Service) hash(purpose, value string) []byte {
 	mac := hmac.New(sha256.New, s.verificationSecret)
-	_, _ = mac.Write([]byte(email + ":" + code))
+	_, _ = mac.Write([]byte(purpose + ":" + value))
 	return mac.Sum(nil)
 }
 
@@ -200,43 +240,41 @@ func verificationCode() (string, error) {
 	return fmt.Sprintf("%06d", value.Int64()), nil
 }
 
-func randomHex(bytes int) (string, error) {
-	value := make([]byte, bytes)
+func randomHex(byteCount int) (string, error) {
+	value := make([]byte, byteCount)
 	if _, err := rand.Read(value); err != nil {
-		return "", fmt.Errorf("generate event ID: %w", err)
+		return "", fmt.Errorf("generate random value: %w", err)
 	}
 	return hex.EncodeToString(value), nil
+}
+
+func validateEmail(raw string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	address, err := mail.ParseAddress(email)
+	if err != nil || address.Address != email || len(email) > 254 {
+		return "", registrationError("email must be valid")
+	}
+	return email, nil
 }
 
 func validateRegistration(request UserRegisterRequest) (time.Time, error) {
 	if len(request.Username) < 3 || len(request.Username) > 30 {
 		return time.Time{}, registrationError("username must contain 3 to 30 characters")
 	}
-
-	address, err := mail.ParseAddress(request.Email)
-	if err != nil || address.Address != request.Email || len(request.Email) > 254 {
-		return time.Time{}, registrationError("email must be valid")
-	}
-
 	if len(request.Password) < 8 || len(request.Password) > 72 {
 		return time.Time{}, registrationError("password must contain 8 to 72 characters")
 	}
-
 	if request.FullName == "" || len(request.FullName) > 100 {
 		return time.Time{}, registrationError("full_name must contain 1 to 100 characters")
 	}
-
 	birthdate, err := time.Parse("2006-01-02", request.Birthdate)
 	if err != nil {
 		return time.Time{}, registrationError("birthdate must use YYYY-MM-DD format")
 	}
 	if birthdate.After(time.Now().UTC().AddDate(-13, 0, 0)) {
-		return time.Time{}, registrationError("birthdate cannot be less than 13 years")
+		return time.Time{}, registrationError("user must be at least 13 years old")
 	}
-
 	return birthdate, nil
 }
 
-func registrationError(message string) error {
-	return RegistrationError{Message: message}
-}
+func registrationError(message string) error { return RegistrationError{Message: message} }
