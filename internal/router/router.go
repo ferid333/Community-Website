@@ -24,12 +24,13 @@ func New(cfg config.Config, db *pgxpool.Pool) http.Handler {
 		Expiry:                  cfg.EmailVerificationExpiry,
 		RegistrationTokenExpiry: cfg.RegistrationTokenExpiry,
 	})
+	authMiddleware := auth.NewMiddleware(tokenService)
 
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	r.Mount("/auth", auth.Handler(service))
+	r.Mount("/auth", auth.Handler(service, authMiddleware))
 
 	return r
 }

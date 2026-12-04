@@ -44,6 +44,8 @@ type userRepository interface {
 	RotateRefreshToken(context.Context, int64, []byte, []byte, time.Time) error
 	StartPasswordReset(context.Context, string, []byte, time.Time, notification.PasswordResetRequested) error
 	ResetPassword(context.Context, string, []byte, string) error
+	RevokeRefreshToken(context.Context, int64, []byte) error
+	RevokeAllRefreshTokens(context.Context, int64) error
 }
 
 type Service struct {
@@ -210,6 +212,22 @@ func (s *Service) ResetPassword(ctx context.Context, request ResetPasswordReques
 		return err
 	}
 	return s.repository.ResetPassword(ctx, email, s.hash("password-reset", email+":"+code), string(passwordHash))
+}
+
+func (s *Service) Logout(ctx context.Context, request RefreshTokenRequest) error {
+	raw := strings.TrimSpace(request.RefreshToken)
+	userID, err := s.tokens.ParseRefresh(raw)
+	if err != nil {
+		return ErrInvalidRefreshToken
+	}
+	return s.repository.RevokeRefreshToken(ctx, userID, s.tokens.HashRefresh(raw))
+}
+
+func (s *Service) LogoutAll(ctx context.Context, userID int64) error {
+	if userID <= 0 {
+		return ErrInvalidAccessToken
+	}
+	return s.repository.RevokeAllRefreshTokens(ctx, userID)
 }
 
 func (s *Service) newVerification(email string) ([]byte, time.Time, notification.EmailVerificationRequested, error) {

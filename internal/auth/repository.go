@@ -164,6 +164,26 @@ func (r *Repository) ResetPassword(ctx context.Context, email string, suppliedHa
 	return tx.Commit(ctx)
 }
 
+func (r *Repository) RevokeRefreshToken(ctx context.Context, userID int64, tokenHash []byte) error {
+	result, err := r.db.Exec(ctx, `
+		UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1 AND token_hash = $2 AND revoked_at IS NULL`, userID, tokenHash)
+	if err != nil {
+		return err
+	}
+	if result.RowsAffected() == 0 {
+		return ErrInvalidRefreshToken
+	}
+	return nil
+}
+
+func (r *Repository) RevokeAllRefreshTokens(ctx context.Context, userID int64) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE refresh_tokens SET revoked_at = CURRENT_TIMESTAMP
+		WHERE user_id = $1 AND revoked_at IS NULL`, userID)
+	return err
+}
+
 func (r *Repository) StartRegistration(ctx context.Context, email string, codeHash []byte, expiresAt time.Time, event notification.EmailVerificationRequested) error {
 	return r.rotateVerification(ctx, email, codeHash, expiresAt, event, true)
 }
