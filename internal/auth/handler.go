@@ -9,7 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func Handler(service *Service) http.Handler {
+func Handler(service *Service, middleware *Middleware) http.Handler {
 	r := chi.NewRouter()
 	r.Post("/registration/start", startRegistration(service))
 	r.Post("/registration/verify", verifyRegistration(service))
@@ -19,6 +19,8 @@ func Handler(service *Service) http.Handler {
 	r.Post("/refresh", refresh(service))
 	r.Post("/forgot-password", forgotPassword(service))
 	r.Post("/reset-password", resetPassword(service))
+	r.Post("/logout", logout(service))
+	r.With(middleware.Authenticate).Post("/logout-all", logoutAll(service))
 	return r
 }
 
@@ -174,6 +176,39 @@ func login(service *Service) http.HandlerFunc {
 			return
 		}
 		writeJSON(w, http.StatusOK, response)
+	}
+}
+
+func logout(service *Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var request RefreshTokenRequest
+		if !decodeJSON(w, r, &request) {
+			return
+		}
+		if err := service.Logout(r.Context(), request); err != nil {
+			if errors.Is(err, ErrInvalidRefreshToken) {
+				writeError(w, http.StatusUnauthorized, "invalid or expired refresh token")
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "could not log out")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func logoutAll(service *Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := UserIDFromContext(r.Context())
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		if err := service.LogoutAll(r.Context(), userID); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not log out from all sessions")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
